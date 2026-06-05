@@ -117,17 +117,18 @@ type q10Bufs struct {
 // histogram optimization, and optional literal context modeling (Q5+).
 // Q10 uses the Zopfli optimal parsing algorithm for backward references.
 type encoderSplit struct {
-	rleSymBuf  []uint32 // reusable buffer for encodeContextMapBuf
-	litDepths  []byte
-	litBits    []uint16
-	cmdDepths  []byte
-	cmdBits    []uint16
-	distDepths []byte
-	distBits   []uint16
-	goodForRLE []bool
-	prevHasher streamHasher // stashed hasher from previous reset for reuse in chooseHasher
-	splitBufs  splitBufs
-	mb         metaBlockSplit
+	rleSymBuf    []uint32 // reusable buffer for encodeContextMapBuf
+	litDepths    []byte
+	litBits      []uint16
+	cmdDepths    []byte
+	cmdBits      []uint16
+	distDepths   []byte
+	distBits     []uint16
+	goodForRLE   []bool
+	prevHasher   streamHasher // stashed hasher from previous reset for reuse in chooseHasher
+	q6HasherPick q6HasherPicker
+	splitBufs    splitBufs
+	mb           metaBlockSplit
 	encoderCore
 	q10  q10Bufs
 	tree [2*core.AlphabetSizeInsertAndCopyLength + 1]huffmanTreeNode
@@ -879,6 +880,7 @@ func (b *q10Bufs) preallocQ10(blockSizeArg int) {
 
 func (e *encoderSplit) reset(quality, lgwin int, sizeHint uint) {
 	e.encodeState.reset(quality, lgwin, sizeHint)
+	e.q6HasherPick = nil
 
 	// Clear context maps that the Q10+ slow path sets but the Q4–Q9 greedy
 	// path does not. A pooled encoder that was previously used at Q10+ would
@@ -886,7 +888,6 @@ func (e *encoderSplit) reset(quality, lgwin int, sizeHint uint) {
 	// writeMetaBlock to enable distance/literal context encoding incorrectly.
 	e.mb.distanceContextMap = e.mb.distanceContextMap[:0]
 	e.mb.literalContextMap = e.mb.literalContextMap[:0]
-
 	// For Q4–Q9, hasher creation is deferred to chooseHasher (called lazily
 	// from encodeData on first use). This matches the C reference's
 	// HasherSetup, which calls ChooseHasher after UpdateSizeHint has
@@ -958,6 +959,32 @@ func (e *encoderSplit) reset(quality, lgwin int, sizeHint uint) {
 // is available. This matches the C reference's HasherSetup → ChooseHasher flow.
 // When a previous hasher of the same type is stashed in prevHasher (from a
 // prior reset cycle), it is reused to avoid re-allocating large hash tables.
+type q6HasherPicker func(e *encoderSplit, prev streamHasher) streamHasher
+
+func (e *encoderSplit) chooseQ6Hasher(prev streamHasher) streamHasher {
+	s := &e.encodeState
+	switch {
+	case s.lgwin <= 16:
+		if h, ok := prev.(*h40); ok {
+			return h
+		}
+		releaseHasher(prev)
+		return &h40{maxHops: 32}
+	case s.sizeHint >= 1<<20 && s.lgwin >= 19:
+		if h, ok := prev.(*h6b5); ok {
+			return h
+		}
+		releaseHasher(prev)
+		return poolH6b5.Get().(*h6b5)
+	default:
+		if h, ok := prev.(*h5b5); ok {
+			return h
+		}
+		releaseHasher(prev)
+		return poolH5b5.Get().(*h5b5)
+	}
+}
+
 func (e *encoderSplit) chooseHasher(isLast bool) {
 	s := &e.encodeState
 	useU16 := (s.userSizeHint && s.sizeHint <= 1<<16) ||
@@ -1015,28 +1042,10 @@ func (e *encoderSplit) chooseHasher(isLast bool) {
 			}
 		}
 	case s.quality <= 6:
-		switch {
-		case s.lgwin <= 16:
-			if h, ok := prev.(*h40); ok {
-				e.hasher = h
-			} else {
-				releaseHasher(prev)
-				e.hasher = &h40{maxHops: 32}
-			}
-		case s.sizeHint >= 1<<20 && s.lgwin >= 19:
-			if h, ok := prev.(*h6b5); ok {
-				e.hasher = h
-			} else {
-				releaseHasher(prev)
-				e.hasher = poolH6b5.Get().(*h6b5)
-			}
-		default:
-			if h, ok := prev.(*h5b5); ok {
-				e.hasher = h
-			} else {
-				releaseHasher(prev)
-				e.hasher = poolH5b5.Get().(*h5b5)
-			}
+		if e.q6HasherPick != nil {
+			e.hasher = e.q6HasherPick(e, prev)
+		} else {
+			e.hasher = e.chooseQ6Hasher(prev)
 		}
 	case s.quality <= 7:
 		switch {

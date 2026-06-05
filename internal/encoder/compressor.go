@@ -40,9 +40,7 @@ type Compressor interface {
 func NewCompressor(quality, lgwin int, sizeHint uint) Compressor {
 	switch {
 	case quality >= 4:
-		e := poolEncoderSplit.Get().(*encoderSplit)
-		e.reset(quality, lgwin, sizeHint)
-		return e
+		return acquireEncoderSplit(quality, lgwin, sizeHint, nil)
 	case quality >= 2:
 		e := poolEncoderArena.Get().(*encoderArena)
 		e.reset(quality, lgwin, sizeHint)
@@ -50,4 +48,21 @@ func NewCompressor(quality, lgwin int, sizeHint uint) Compressor {
 	default:
 		return newFastCompressor(quality, lgwin)
 	}
+}
+
+// NewExperimentalTrioQ6Compressor constructs an internal q6 compressor that
+// tries the experimental Trio-style parser on supported inputs and falls back to
+// the regular q6 parser otherwise. It is intentionally not wired into the public
+// WriterOptions surface.
+func NewExperimentalTrioQ6Compressor(lgwin int, sizeHint uint) Compressor {
+	return acquireEncoderSplit(6, lgwin, sizeHint, pickTrioQ6Hasher)
+}
+
+func acquireEncoderSplit(quality, lgwin int, sizeHint uint, q6Pick q6HasherPicker) *encoderSplit {
+	e := poolEncoderSplit.Get().(*encoderSplit)
+	e.prevHasher = e.hasher
+	e.hasher = nil
+	e.reset(quality, lgwin, sizeHint)
+	e.q6HasherPick = q6Pick
+	return e
 }

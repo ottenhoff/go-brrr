@@ -29,6 +29,7 @@ var (
 	poolH6b6    = sync.Pool{New: func() any { return new(h6b6) }}
 	poolH6b7    = sync.Pool{New: func() any { return new(h6b7) }}
 	poolH6b8    = sync.Pool{New: func() any { return new(h6b8) }}
+	poolHTrioQ6 = sync.Pool{New: func() any { return new(hTrioQ6) }}
 )
 
 // releaseHasher returns a hasher to its type-specific pool. Hashers without a
@@ -72,5 +73,7 @@ func releaseHasher(h streamHasher) {
 		poolH6b7.Put(h)
 	case *h6b8:
 		poolH6b8.Put(h)
+	case *hTrioQ6:
+		poolHTrioQ6.Put(h)
 	}
 }

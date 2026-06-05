@@ -148,7 +148,9 @@ func (e *encoderSplit) Close(dst io.Writer) error {
 }
 
 func (e *encoderSplit) Reset() {
+	q6Pick := e.q6HasherPick
 	e.reset(e.quality, e.lgwin, e.originalSizeHint())
+	e.q6HasherPick = q6Pick
 }
 
 // Release returns the encoder to its pool. The encoder must not be used

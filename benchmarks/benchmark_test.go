@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	brrr "github.com/molecule-man/go-brrr"
+	"github.com/molecule-man/go-brrr/internal/encoder"
 )
 
 type compressor interface {
@@ -361,6 +362,75 @@ func BenchmarkCompressHasher(b *testing.B) {
 			}
 		})
 	}
+}
+
+func BenchmarkCompressExperimental(b *testing.B) {
+	lgwin := benchLGWin()
+	sizeHint := benchSizeHint()
+
+	for _, mode := range []struct {
+		name    string
+		factory func(io.Writer) (compressor, error)
+	}{
+		{
+			name: "q6",
+			factory: func(w io.Writer) (compressor, error) {
+				return newInternalEncoderWriter(w, encoder.NewCompressor(6, lgwin, sizeHint)), nil
+			},
+		},
+		{
+			name: "q6-trio",
+			factory: func(w io.Writer) (compressor, error) {
+				return newInternalEncoderWriter(w, encoder.NewExperimentalTrioQ6Compressor(lgwin, sizeHint)), nil
+			},
+		},
+	} {
+		b.Run("mode="+mode.name, func(b *testing.B) {
+			for _, tc := range benchTestCases(b) {
+				payloads := make([][]byte, len(tc.paths))
+				for i, path := range tc.paths {
+					data, err := os.ReadFile(path)
+					if err != nil {
+						b.Fatal(err)
+					}
+					payloads[i] = data
+				}
+
+				b.Run("payload="+tc.name+benchParamSuffix(lgwin, sizeHint), func(b *testing.B) {
+					w, err := mode.factory(io.Discard)
+					if err != nil {
+						b.Fatal(err)
+					}
+					benchCompress(b, w, payloads)
+				})
+			}
+		})
+	}
+}
+
+type internalEncoderWriter struct {
+	dst io.Writer
+	c   encoder.Compressor
+}
+
+func newInternalEncoderWriter(dst io.Writer, c encoder.Compressor) *internalEncoderWriter {
+	return &internalEncoderWriter{
+		dst: dst,
+		c:   c,
+	}
+}
+
+func (w *internalEncoderWriter) Write(p []byte) (int, error) {
+	return w.c.Write(w.dst, p)
+}
+
+func (w *internalEncoderWriter) Close() error {
+	return w.c.Close(w.dst)
+}
+
+func (w *internalEncoderWriter) Reset(dst io.Writer) {
+	w.dst = dst
+	w.c.Reset()
 }
 
 func benchCompress(b *testing.B, w compressor, payloads [][]byte) {
